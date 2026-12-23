@@ -1,19 +1,29 @@
 
 #include <TFT_eSPI.h>
 #include <SPI.h>
+#include <esp_system.h>
+#include <math.h>
 
 TFT_eSPI tft = TFT_eSPI();
 
+TFT_eSprite canvas = TFT_eSprite(&tft);
+
+// Pre-rendered fish symbols
+TFT_eSprite fishRight = TFT_eSprite(&tft);
+TFT_eSprite fishLeft  = TFT_eSprite(&tft);
+
 #define SCREEN_W 320
 #define SCREEN_H 240
+
 #define DISPLAY_ENABLE 3
-#define UPDATE_TFT_PERIOD 50
-#define UPDATE_DETAIL_PERIOD 10000
 
-#define MODE_BUTTON 4
-#define MODE_DELAY 20
+#define UPDATE_PERIOD 50
+#define BUBBLE_COUNT 8
 
-// colors
+#define BUFFER_W 80
+#define BUFFER_H 40
+
+// Aquarium colors
 #define WATER       0x0190
 #define WATER_LIGHT 0x04B5
 #define FISH_COLOR  0xFFE0
@@ -21,202 +31,379 @@ TFT_eSPI tft = TFT_eSPI();
 #define SAND        0xD5A5
 #define PLANT       0x07E0
 #define WHITE       0xFFFF
+#define TRANSPARENT 0x0001
 
-String fishSymbol = "|><))0>";
-int fishX = 20;
-int fishY = 95;
-int fishSpeed = 2;
+const char* symbolRight = "|><))0>";
+const char* symbolLeft  = "<0((><|";
+
+// Fish movement
+float fishX = 20;
+float fishY = 95;
+
+float fishVX = 1.8f;
+float fishVY = 0.4f;
+float targetVY = 0.4f;
+
+bool facingRight = true;
+
 int fishWidth;
-int fishHeight = 32;
+int fishHeight;
 
-#define BUBBLE_COUNT 8
+// Animation timers
+uint32_t lastFrame = 0;
+uint32_t lastSteer = 0;
 
-struct Bubble {
+// ------------------------------------------------
+// Structures
+// ------------------------------------------------
+
+struct Rect {
   int x;
   int y;
-  int speed;
+  int w;
+  int h;
+};
+
+struct Bubble {
+  float x;
+  float y;
+  float speed;
+  float phase;
   int radius;
 };
 
-uint32_t DISPLAY_ON_PERIOD = 600000;
-volatile bool canSetInterrupt = true;
-unsigned long modePress = 0;
-unsigned long updateTftTimer = 0;
-unsigned long updateDetailTimer = 0;
-unsigned long now = 0;
-
 Bubble bubbles[BUBBLE_COUNT];
 
-bool debounceMode(uint8_t btn) {
-  //if (isHigh) return false;
-  if (canSetInterrupt) {
-    modePress = millis();
-    canSetInterrupt = false;
-  }
-  if (millis() - modePress > MODE_DELAY) {
-    canSetInterrupt = true;
-    modePress = 0;
-    return !digitalRead(btn);
-  }
-  return false;                                                                    
+// ------------------------------------------------
+// Rectangle utilities
+// ------------------------------------------------
+
+Rect unite(Rect a, Rect b) {
+  int x = min(a.x, b.x);
+  int y = min(a.y, b.y);
+
+  int right = max(a.x + a.w, b.x + b.w);
+  int bottom = max(a.y + a.h, b.y + b.h);
+
+  return {x, y, right - x, bottom - y};
 }
 
-void IRAM_ATTR modeButtonISR() {
-  if (debounceMode(MODE_BUTTON)) {
-  }
+Rect fishBounds() {
+  return {
+    (int)fishX,
+    (int)fishY,
+    fishWidth,
+    fishHeight
+  };
 }
 
-void drawAquarium() {
-  tft.fillScreen(WATER);
+Rect bubbleBounds(const Bubble &b) {
+  int r = b.radius + 1;
+
+  return {
+    (int)b.x - r,
+    (int)b.y - r,
+    r * 2 + 1,
+    r * 2 + 1
+  };
+}
+
+// ------------------------------------------------
+// Static aquarium background
+// Coordinates are relative to the screen.
+// ox and oy are the buffer's screen position.
+// ------------------------------------------------
+
+template <typename Display>
+void drawBackground(Display &d, int ox, int oy) {
 
   // Water surface
-  tft.drawFastHLine(0, 0, SCREEN_W, WATER_LIGHT);
+  d.drawFastHLine(
+    -ox, -oy, SCREEN_W, WATER_LIGHT
+  );
+
+  // Fixed water details
+  for (int i = 0; i < 30; i++) {
+    int x = (i * 73 + 19) % SCREEN_W;
+    int y = 15 + (i * 47 + 11) % 190;
+
+    d.drawPixel(x - ox, y - oy, WATER_LIGHT);
+  }
 
   // Sand
-  tft.fillRect(0, 215, SCREEN_W, 25, SAND);
+  d.fillRect(
+    -ox, 215 - oy,
+    SCREEN_W, 25, SAND
+  );
 
-  // Sand texture
-  for (int i = 0; i < 45; i++) {
-    int x = random(0, SCREEN_W);
-    int y = random(216, 239);
+  // Fixed sand texture
+  for (int i = 0; i < 60; i++) {
+    int x = (i * 73 + 19) % SCREEN_W;
+    int y = 216 + (i * 13 + 7) % 24;
 
-    tft.drawPixel(x, y, 0xC484);
-  }
-}
-
-void drawDetail() {
-  // water details
-  for (int i = 0; i < 15; i++) {
-    int x = random(0, SCREEN_W);
-    int y = random(35, 205);
-
-    tft.drawPixel(x, y, WATER_LIGHT);
+    d.drawPixel(x - ox, y - oy, 0xC484);
   }
 
   // Seaweed
   for (int i = 0; i < 5; i++) {
     int x = 25 + i * 65;
 
-    tft.drawLine(x, 218, x - 8, 195, PLANT);
-    tft.drawLine(x - 8, 195, x - 3, 175, PLANT);
+    d.drawLine(
+      x - ox, 218 - oy,
+      x - 8 - ox, 195 - oy, PLANT
+    );
 
-    tft.drawLine(x, 218, x + 10, 192, PLANT);
-    tft.drawLine(x + 10, 192, x + 7, 180, PLANT);
+    d.drawLine(
+      x - 8 - ox, 195 - oy,
+      x - 3 - ox, 175 - oy, PLANT
+    );
 
-    tft.drawLine(x, 218, x, 185, PLANT);
+    d.drawLine(
+      x - ox, 218 - oy,
+      x + 10 - ox, 192 - oy, PLANT
+    );
+
+    d.drawLine(
+      x + 10 - ox, 192 - oy,
+      x + 7 - ox, 180 - oy, PLANT
+    );
+
+    d.drawLine(
+      x - ox, 218 - oy,
+      x - ox, 185 - oy, PLANT
+    );
   }
+}
+
+// ------------------------------------------------
+// Bubble drawing
+// ------------------------------------------------
+
+void drawBubble(const Bubble &b, int ox, int oy) {
+  int x = (int)b.x - ox;
+  int y = (int)b.y - oy;
+
+  canvas.drawCircle(x, y, b.radius, BUBBLE);
+  canvas.drawPixel(x - 1, y - 1, WHITE);
+}
+
+void resetBubble(Bubble &b) {
+  b.x = random(5, SCREEN_W - 5);
+  b.y = random(190, 211);
+
+  b.speed = random(7, 17) / 10.0f;
+  b.radius = random(2, 5);
+  b.phase = random(0, 628) / 100.0f;
 }
 
 void initBubbles() {
-
   for (int i = 0; i < BUBBLE_COUNT; i++) {
+    resetBubble(bubbles[i]);
 
-    bubbles[i].x = random(5, SCREEN_W - 5);
-    bubbles[i].y = random(5, 205);
-    bubbles[i].speed = random(1, 3);
-    bubbles[i].radius = random(2, 5);
+    // Start bubbles at different heights
+    bubbles[i].y = random(8, 211);
   }
 }
 
-void updateBubbles() {
+// ------------------------------------------------
+// Render a dirty rectangle
+// ------------------------------------------------
+
+void renderTile(int x, int y, int w, int h) {
+
+  // Restore the background in the buffer
+  canvas.fillSprite(WATER);
+  drawBackground(canvas, x, y);
+
+  // Draw current bubbles
+  for (int i = 0; i < BUBBLE_COUNT; i++) {
+    drawBubble(bubbles[i], x, y);
+  }
+
+  // Draw current fish on top
+  if (facingRight) {
+    fishRight.pushToSprite(
+      &canvas,
+      (int)fishX - x,
+      (int)fishY - y,
+      TRANSPARENT
+    );
+  } else {
+    fishLeft.pushToSprite(
+      &canvas,
+      (int)fishX - x,
+      (int)fishY - y,
+      TRANSPARENT
+    );
+  }
+
+  // Transfer only the required part of the buffer
+  canvas.pushSprite(x, y, 0, 0, w, h);
+}
+
+void refresh(Rect r) {
+
+  // Clip rectangle to screen boundaries
+  int x1 = max(0, r.x);
+  int y1 = max(0, r.y);
+
+  int x2 = min(SCREEN_W, r.x + r.w);
+  int y2 = min(SCREEN_H, r.y + r.h);
+
+  // Split large rectangles into buffer-sized tiles
+  for (int y = y1; y < y2; y += BUFFER_H) {
+    for (int x = x1; x < x2; x += BUFFER_W) {
+
+      int w = min(BUFFER_W, x2 - x);
+      int h = min(BUFFER_H, y2 - y);
+
+      renderTile(x, y, w, h);
+    }
+  }
+}
+
+// ------------------------------------------------
+// Fish movement
+// ------------------------------------------------
+
+void moveFish(uint32_t now) {
+
+  // Gradually choose a new swimming angle
+  if (now - lastSteer >= 1800) {
+    lastSteer = now;
+
+    targetVY = random(-10, 11) / 10.0f;
+  }
+
+  // Smooth vertical velocity changes
+  fishVY += (targetVY - fishVY) * 0.06f;
+
+  fishX += fishVX;
+  fishY += fishVY;
+
+  // Right boundary
+  if (fishX >= SCREEN_W - fishWidth) {
+    fishX = SCREEN_W - fishWidth;
+    fishVX = -fabsf(fishVX);
+    facingRight = false;
+  }
+
+  // Left boundary
+  if (fishX <= 0) {
+    fishX = 0;
+    fishVX = fabsf(fishVX);
+    facingRight = true;
+  }
+
+  // Top boundary
+  if (fishY <= 5) {
+    fishY = 5;
+    fishVY = fabsf(fishVY);
+    targetVY = fabsf(targetVY);
+  }
+
+  // Bottom boundary
+  if (fishY + fishHeight >= SCREEN_H - 25) {
+    fishY = SCREEN_H - fishHeight - 25;
+    fishVY = -fabsf(fishVY);
+    targetVY = -fabsf(targetVY);
+  }
+}
+
+// ------------------------------------------------
+// Animation update
+// ------------------------------------------------
+
+void updateAquarium(uint32_t now) {
+
+  Rect oldFish = fishBounds();
+  Rect oldBubbles[BUBBLE_COUNT];
+
+  bool respawned[BUBBLE_COUNT] = {};
+
+  // Save previous bubble positions
+  for (int i = 0; i < BUBBLE_COUNT; i++) {
+    oldBubbles[i] = bubbleBounds(bubbles[i]);
+  }
+
+  // Update all objects before rendering
+  moveFish(now);
 
   for (int i = 0; i < BUBBLE_COUNT; i++) {
-
     Bubble &b = bubbles[i];
 
-    // Remove old bubble
-    tft.fillCircle(
-      b.x,
-      b.y,
-      b.radius + 1,
-      WATER
-    );
-
-    // Move upwards
     b.y -= b.speed;
 
-    // Reset at the top
-    if (b.y < 6) {
+    // Slight horizontal wobble
+    b.x += sinf(b.phase) * 0.35f;
+    b.phase += 0.18f;
 
-      b.x = random(5, SCREEN_W - 5);
-      b.y = random(185, 210);
-
-      b.speed = random(1, 3);
-      b.radius = random(2, 5);
-    }
-
-    // Draw bubble
-    tft.drawCircle(
+    b.x = constrain(
       b.x,
-      b.y,
-      b.radius,
-      BUBBLE
+      (float)b.radius + 1,
+      (float)SCREEN_W - b.radius - 1
     );
 
-    // Bubble reflection
-    tft.drawPixel(
-      b.x - 1,
-      b.y - 1,
-      WHITE
-    );
+    if (b.y < 5) {
+      resetBubble(b);
+      respawned[i] = true;
+    }
+  }
+
+  // Restore old fish area and draw new fish
+  refresh(unite(oldFish, fishBounds()));
+
+  // Restore old and new bubble areas
+  for (int i = 0; i < BUBBLE_COUNT; i++) {
+
+    Rect current = bubbleBounds(bubbles[i]);
+
+    if (respawned[i]) {
+      // Avoid refreshing a long rectangle
+      // when a bubble jumps back to the bottom
+      refresh(oldBubbles[i]);
+      refresh(current);
+    } else {
+      refresh(unite(oldBubbles[i], current));
+    }
   }
 }
 
-void updateFish() {
-  // clear old draw line
-  tft.fillRect(
-    fishX,
-    fishY ,
-    abs(fishSpeed),
-    fishHeight,
-    WATER
-  );
-  tft.fillRect(
-    fishX + fishWidth - abs(fishSpeed),
-    fishY ,
-    abs(fishSpeed),
-    fishHeight,
-    WATER
-  );
-  fishX += fishSpeed;
+// ------------------------------------------------
+// Fish sprite initialization
+// ------------------------------------------------
 
-  // Reverse at right edge
-  if (fishX + fishWidth >= SCREEN_W - 5) {
-    tft.fillRect(
-      fishX,
-      fishY ,
-      fishWidth,
-      fishHeight,
-      WATER
-    );
-    fishSpeed = -2;
-    fishY = random(10, 160);
-    fishSymbol = "<0((><|";
-  }
+bool initFishSprites() {
 
-  // Reverse at left edge
-  if (fishX <= 5) {
-    tft.fillRect(
-      fishX,
-      fishY,
-      fishWidth,
-      fishHeight,
-      WATER
-    );
-    fishSpeed = 2;
-    fishY = random(10, 160);
-    fishSymbol = "|><))0>";
-  }
-
-  // Draw fish symbol
   tft.setTextFont(2);
-  tft.setTextColor(FISH_COLOR, WATER);
 
-  tft.drawString(
-    fishSymbol,
-    fishX,
-    fishY
+  fishWidth = max(
+    tft.textWidth(symbolRight),
+    tft.textWidth(symbolLeft)
   );
+
+  fishHeight = tft.fontHeight(2);
+
+  fishRight.setColorDepth(16);
+  fishLeft.setColorDepth(16);
+
+  if (!fishRight.createSprite(fishWidth, fishHeight))
+    return false;
+
+  if (!fishLeft.createSprite(fishWidth, fishHeight))
+    return false;
+
+  fishRight.fillSprite(TRANSPARENT);
+  fishRight.setTextFont(2);
+  fishRight.setTextColor(FISH_COLOR, TRANSPARENT);
+  fishRight.drawString(symbolRight, 0, 0);
+
+  fishLeft.fillSprite(TRANSPARENT);
+  fishLeft.setTextFont(2);
+  fishLeft.setTextColor(FISH_COLOR, TRANSPARENT);
+  fishLeft.drawString(symbolLeft, 0, 0);
+
+  return true;
 }
 
 // ------------------------------------------------
@@ -226,39 +413,48 @@ void updateFish() {
 void setup() {
 
   Serial.begin(115200);
+
   pinMode(DISPLAY_ENABLE, OUTPUT);
   digitalWrite(DISPLAY_ENABLE, HIGH);
 
-  randomSeed(analogRead(9));
+  randomSeed(esp_random());
 
   tft.init();
-  tft.setRotation(1);
-  tft.setSwapBytes(true);
+  tft.setRotation(3);
 
-  tft.setTextFont(2);
-  fishWidth = tft.textWidth(fishSymbol);
+  canvas.setColorDepth(8);
 
-  pinMode(MODE_BUTTON, INPUT_PULLUP);
-  attachInterrupt(digitalPinToInterrupt(MODE_BUTTON), modeButtonISR, FALLING);
+  if (!canvas.createSprite(BUFFER_W, BUFFER_H)
+      || !initFishSprites()) {
 
-  drawAquarium();
-  drawDetail();
-  initBubbles();
+    Serial.println("Sprite allocation failed");
 
-  Serial.println("ESP32 started!");
-}
-
-void loop() {
-  now = millis();
-
-  if (now - updateTftTimer >= UPDATE_TFT_PERIOD) {
-      updateTftTimer = now;
-      updateBubbles();
-      updateFish();
+    while (true) {
+      delay(1000);
+    }
   }
 
-  if (now - updateDetailTimer >= UPDATE_DETAIL_PERIOD) {
-      updateDetailTimer = now;
-      drawDetail();
+  initBubbles();
+
+  // Draw the complete aquarium once
+  refresh({0, 0, SCREEN_W, SCREEN_H});
+
+  lastFrame = millis();
+  lastSteer = lastFrame;
+
+  Serial.println("Aquarium started!");
+}
+
+// ------------------------------------------------
+// Main loop
+// ------------------------------------------------
+
+void loop() {
+
+  uint32_t now = millis();
+
+  if (now - lastFrame >= UPDATE_PERIOD) {
+    lastFrame = now;
+    updateAquarium(now);
   }
 }
