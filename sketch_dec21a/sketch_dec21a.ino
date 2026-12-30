@@ -1,4 +1,3 @@
-
 #include <TFT_eSPI.h>
 #include <math.h>
 
@@ -29,6 +28,7 @@ TFT_eSprite fish = TFT_eSprite(&tft);
 
 // RGB565 transparent colour
 #define TRANSPARENT TFT_MAGENTA
+#define DISPLAY_ROTATION 3
 
 // --------------------------------------------------
 // COLOURS
@@ -60,10 +60,10 @@ float fishAngle = 0.0f;
 
 unsigned long nextTargetTime = 0;
 
-// Fish tail animation
 bool tailFrame = false;
 unsigned long lastTailChange = 0;
 
+bool flipFish = false;
 bool ready = false;
 
 // --------------------------------------------------
@@ -90,10 +90,8 @@ float oldBubbleY[NUM_BUBBLES];
 // --------------------------------------------------
 
 void chooseNewFishTarget() {
-
   targetX = random(40, 281);
   targetY = random(40, 201);
-
   fishSpeed = random(12, 24) / 10.0;
 }
 
@@ -102,7 +100,6 @@ void chooseNewFishTarget() {
 // --------------------------------------------------
 
 void clearDirtyTiles() {
-
   for (int x = 0; x < TILE_COLS; x++) {
     for (int y = 0; y < TILE_ROWS; y++) {
       dirty[x][y] = false;
@@ -111,7 +108,6 @@ void clearDirtyTiles() {
 }
 
 void markDirtyRegion(float cx, float cy, int radius) {
-
   int minX = (int)floorf((cx - radius) / TILE_W);
   int maxX = (int)floorf((cx + radius) / TILE_W);
 
@@ -142,22 +138,16 @@ void drawSeaweed(
   int height,
   float phase
 ) {
-
   int baseY = 224;
 
   for (int i = 0; i < 3; i++) {
-
     int previousX = x + (i - 1) * 5;
     int previousY = baseY;
 
     for (int j = 1; j <= 12; j++) {
-
       float p = j / 12.0f;
-
-      int newX =
-        x + (i - 1) * 5 +
+      int newX = x + (i - 1) * 5 +
         (int)(sinf(p * 4.0f + phase + i) * 8.0f * p);
-
       int newY = baseY - (int)(height * p);
 
       tile.drawLine(
@@ -187,7 +177,6 @@ void drawSeaweed(
 // --------------------------------------------------
 
 void drawBackgroundTile(int originX, int originY) {
-
   tile.fillSprite(WATER);
 
   // Seaweed
@@ -198,12 +187,8 @@ void drawBackgroundTile(int originX, int originY) {
 
   // Sand
   for (int x = 0; x < TILE_W; x++) {
-
     int screenX = originX + x;
-
-    int sandY =
-      224 + (int)(3.0f * sinf(screenX * 0.06f));
-
+    int sandY = 224 + (int)(3.0f * sinf(screenX * 0.06f));
     int localY = sandY - originY;
 
     if (localY < 0) localY = 0;
@@ -246,63 +231,61 @@ void drawBackgroundTile(int originX, int originY) {
 // --------------------------------------------------
 
 void drawFishSprite(bool tail) {
-
   fish.fillSprite(TRANSPARENT);
-
   int tailOffset = tail ? -2 : 2;
 
   // Tail
   fish.fillTriangle(
-    15, 16,
-    3, 5 + tailOffset,
-    3, 27 + tailOffset,
+    flipFish ? 32 : 15, 16,
+    flipFish ? 44 : 3, 5 + tailOffset,
+    flipFish ? 44 : 3, 27 + tailOffset,
     TFT_ORANGE
   );
 
   // Upper fin
   fish.fillTriangle(
-    18, 11,
-    24, 3,
-    33, 11,
+    flipFish ? 29 : 18, 11,
+    flipFish ? 23 : 24, 3,
+    flipFish ? 14 : 33, 11,
     TFT_ORANGE
   );
 
   // Lower fin
   fish.fillTriangle(
-    18, 21,
-    24, 29,
-    33, 21,
+    flipFish ? 29 : 18, 21,
+    flipFish ? 23 : 24, 30,
+    flipFish ? 14 : 33, 21,
     TFT_ORANGE
   );
 
   // Main body
   fish.fillEllipse(
-    27, 16,
+    flipFish ? 20 : 27, 16,
     15, 9,
     TFT_YELLOW
   );
 
-  // Belly
-  //fish.fillEllipse(
-  //  28, 20,
-  //  10, 4,
-  //  TFT_ORANGE
-  //);
+  // Highlight
+  fish.fillEllipse(
+    flipFish ? 18 : 29, 13,
+    8, 2,
+    TFT_LIGHTGREY
+  );
 
   // Side fin
   fish.fillTriangle(
-    27, 15,
-    20, 19,
-    27, 22,
+    flipFish ? 20 : 27, 13,
+    flipFish ? 27 : 20, 17,
+    flipFish ? 20 : 27, 20,
     TFT_ORANGE
   );
 
   // Eye
-  fish.fillCircle(36, 13, 3, TFT_WHITE);
-  fish.fillCircle(37, 13, 1, TFT_BLACK);
+  fish.fillCircle(flipFish ? 11 : 36, 13, 3, TFT_WHITE);
+  fish.fillCircle(flipFish ? 10 : 37, 13, 1, TFT_BLACK);
 
   // Mouth
-  fish.drawLine(40, 18, 42, 17, TFT_BLACK);
+  fish.drawLine(flipFish ? 7 : 40, 18, flipFish ? 5 : 42, 17, TFT_BLACK);
 
   // Rotation centre
   fish.setPivot(FISH_W / 2, FISH_H / 2);
@@ -313,28 +296,17 @@ void drawFishSprite(bool tail) {
 // --------------------------------------------------
 
 void resetBubble(int i, bool randomY) {
-
   bubbles[i].x = random(10, SCREEN_W - 10);
+  bubbles[i].y = randomY ? random(10, 220) : 220;
 
-  bubbles[i].y = randomY
-    ? random(10, 220)
-    : 220;
-
-  bubbles[i].speed =
-    random(12, 30) / 10.0f;
-
-  bubbles[i].phase =
-    random(0, 628) / 100.0f;
-
+  bubbles[i].speed = random(12, 30) / 10.0f;
+  bubbles[i].phase = random(0, 628) / 100.0f;
   bubbles[i].radius = random(2, 5);
 }
 
 void updateBubbles(float dt) {
-
   for (int i = 0; i < NUM_BUBBLES; i++) {
-
     bubbles[i].y -= bubbles[i].speed * 25.0f * dt;
-
     if (bubbles[i].y < -5) {
       resetBubble(i, false);
     }
@@ -342,9 +314,7 @@ void updateBubbles(float dt) {
 }
 
 void drawBubblesOnTile(int originX, int originY, float t) {
-
   for (int i = 0; i < NUM_BUBBLES; i++) {
-
     Bubble &b = bubbles[i];
 
     int bx = (int)(
@@ -352,7 +322,6 @@ void drawBubblesOnTile(int originX, int originY, float t) {
     );
 
     int by = (int)b.y;
-
     int localX = bx - originX;
     int localY = by - originY;
 
@@ -375,34 +344,28 @@ void drawBubblesOnTile(int originX, int originY, float t) {
 // FISH MOVEMENT
 // --------------------------------------------------
 
-void updateFish(float t) {
+void updateFish() {
   // Choose new destination occasionally
   if (millis() > nextTargetTime) {
-
     chooseNewFishTarget();
-
     nextTargetTime = millis() + random(3000, 6000);
   }
 
   // Move fish towards destination
   float dx = targetX - fishX;
   float dy = targetY - fishY;
-
   float distance = sqrt(dx * dx + dy * dy);
 
   if (distance > fishSpeed) {
-
     fishAngle = atan2(dy, dx) * 180.0 / PI;
-
+    flipFish = (fishAngle > 90 || fishAngle < -90);
+    
     fishX += (dx / distance) * fishSpeed;
     fishY += (dy / distance) * fishSpeed;
-
   } else {
-
     fishX = targetX;
     fishY = targetY;
   }
-
 }
 
 // --------------------------------------------------
@@ -410,7 +373,6 @@ void updateFish(float t) {
 // --------------------------------------------------
 
 void drawFishOnTile(int originX, int originY) {
-
   // Is the rotated fish close enough to this tile?
   if (
     fishX + FISH_RADIUS < originX ||
@@ -427,12 +389,20 @@ void drawFishOnTile(int originX, int originY) {
     (int)fishY - originY
   );
 
-  // Composite rotated fish, ignoring magenta pixels
-  fish.pushRotated(
-    &tile,
-    (int16_t)roundf(fishAngle),
-    TRANSPARENT
-  );
+  // Draw rotated fish
+  if (flipFish) {
+    fish.pushRotated(
+      &tile,
+      (int16_t)roundf(fishAngle - 180),
+      TRANSPARENT
+    );
+  } else {
+    fish.pushRotated(
+      &tile,
+      (int16_t)roundf(fishAngle),
+      TRANSPARENT
+    );
+  }
 }
 
 // --------------------------------------------------
@@ -440,7 +410,6 @@ void drawFishOnTile(int originX, int originY) {
 // --------------------------------------------------
 
 void renderTile(int col, int row, float t) {
-
   int originX = col * TILE_W;
   int originY = row * TILE_H;
 
@@ -462,11 +431,8 @@ void renderTile(int col, int row, float t) {
 // --------------------------------------------------
 
 void renderAllTiles(float t) {
-
   for (int row = 0; row < TILE_ROWS; row++) {
-
     for (int col = 0; col < TILE_COLS; col++) {
-
       renderTile(col, row, t);
     }
   }
@@ -477,24 +443,19 @@ void renderAllTiles(float t) {
 // --------------------------------------------------
 
 void setup() {
-
   Serial.begin(115200);
 
   pinMode(DISPLAY_ENABLE, OUTPUT);
   digitalWrite(DISPLAY_ENABLE, HIGH);
 
   tft.init();
-
-  // Landscape: 320 x 240
-  tft.setRotation(1);
-
+  tft.setRotation(DISPLAY_ROTATION);
   tft.fillScreen(TFT_BLACK);
 
   // Create small background tile
   tile.setColorDepth(16);
 
   if (!tile.createSprite(TILE_W, TILE_H)) {
-
     Serial.println("Tile allocation failed");
     return;
   }
@@ -503,7 +464,6 @@ void setup() {
   fish.setColorDepth(16);
 
   if (!fish.createSprite(FISH_W, FISH_H)) {
-
     Serial.println("Fish allocation failed");
     return;
   }
@@ -526,7 +486,6 @@ void setup() {
 
   // Initial scene
   renderAllTiles(0);
-
   ready = true;
 
   Serial.println("Aquarium ready");
@@ -537,7 +496,6 @@ void setup() {
 // --------------------------------------------------
 
 void loop() {
-
   if (!ready) return;
 
   unsigned long now = millis();
@@ -547,7 +505,6 @@ void loop() {
   }
 
   float dt = (now - lastFrame) / 1000.0f;
-
   lastFrame = now;
 
   // Avoid a large movement after a delayed frame
@@ -560,24 +517,19 @@ void loop() {
   float oldFishY = fishY;
 
   for (int i = 0; i < NUM_BUBBLES; i++) {
-
     oldBubbleX[i] = bubbles[i].x +
       sinf(t * 2.0f + bubbles[i].phase) * 4.0f;
-
     oldBubbleY[i] = bubbles[i].y;
   }
 
   // Update animation
-  updateFish(t);
+  updateFish();
   updateBubbles(dt);
 
   // Animate fish tail
   if (now - lastTailChange >= 180) {
-
     lastTailChange = now;
-
     tailFrame = !tailFrame;
-
     drawFishSprite(tailFrame);
   }
 
@@ -590,15 +542,13 @@ void loop() {
 
   // Old and new bubble areas
   for (int i = 0; i < NUM_BUBBLES; i++) {
-
     markDirtyRegion(
       oldBubbleX[i],
       oldBubbleY[i],
       bubbles[i].radius + 5
     );
 
-    float newBubbleX =
-      bubbles[i].x + sinf(t * 2.0f + bubbles[i].phase) * 4.0f;
+    float newBubbleX = bubbles[i].x + sinf(t * 2.0f + bubbles[i].phase) * 4.0f;
 
     markDirtyRegion(
       newBubbleX,
@@ -609,11 +559,8 @@ void loop() {
 
   // Only update affected tiles
   for (int row = 0; row < TILE_ROWS; row++) {
-
     for (int col = 0; col < TILE_COLS; col++) {
-
       if (dirty[col][row]) {
-
         renderTile(col, row, t);
       }
     }
